@@ -41,6 +41,8 @@ Item {
   FloatingWindow {
     id: window
     title: "Secrets"
+    // keepLoaded mounts this at shell startup; FloatingWindow defaults to visible.
+    visible: false
     color: Color.popups.background
     implicitWidth: 460
     implicitHeight: 560
