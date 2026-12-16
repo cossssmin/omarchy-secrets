@@ -1483,7 +1483,7 @@ Column {
               onActiveFocusChanged: if (activeFocus) view.revealSetting(settingsDrive)
               visible: driveToggle.checked
               width: parent.width
-              placeholderText: "folder, e.g. /mnt/barracuda/secrets"
+              placeholderText: "folder, e.g. /mnt/nas/secrets"
               foreground: view.foreground
               font.family: view.fontFamily
               onAccepted: view.saveSettings()

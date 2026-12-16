@@ -63,7 +63,7 @@ There's no way to recover the passphrase, so keep it somewhere safe.
 
 To back it up on GitHub, open the settings (gear icon, or `Ctrl + ,`). If you're signed in with `gh`, click **Create private repo**; otherwise create a **private** repo yourself and paste its URL. Click the sync button once to push what's there; from then on, every change is pushed for you.
 
-You can also sync to a network drive, like a NAS share mounted at `/mnt/barracuda`: turn on **Network drive** and give it a folder. A git repo gets created there, and every change is pushed to it as well, or only to it if you turn GitHub off.
+You can also sync to a network drive, like a NAS share mounted at `/mnt/nas`: turn on **Network drive** and give it a folder. A git repo gets created there, and every change is pushed to it as well, or only to it if you turn GitHub off.
 
 Rather keep everything on this machine? Turn both off.
 
@@ -167,7 +167,7 @@ They're saved to `~/.config/secrets/config`, which the CLI reads as well, so you
 secrets config set dir ~/Work/secrets
 secrets config set sync github,drive     # github, drive, both, or local
 secrets config set remote git@github.com:you/secrets.git
-secrets config set drive /mnt/barracuda/secrets
+secrets config set drive /mnt/nas/secrets
 secrets config set drive-identity true
 secrets config set ttl 3600              # seconds, 900 by default, 0 = never
 secrets config set lock-on-screen-lock false
