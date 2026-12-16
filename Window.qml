@@ -88,7 +88,10 @@ Item {
       id: deleteDialog
       anchors.fill: parent
       opened: view.deleteCandidate !== null
-      message: opened ? "Delete " + view.deleteCandidate.key + "?\nfrom " + view.deleteCandidate.env : ""
+      message: !opened ? ""
+        : view.deleteCandidate.key === ""
+          ? "Delete " + view.deleteCandidate.env + "?\nand its " + view.deleteCandidate.count + (view.deleteCandidate.count === 1 ? " key" : " keys")
+          : "Delete " + view.deleteCandidate.key + "?\nfrom " + view.deleteCandidate.env
       confirmText: "Delete"
       background: Color.popups.background
       foreground: Color.popups.text

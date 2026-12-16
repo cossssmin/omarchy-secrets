@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as QQC
 import Quickshell
 import qs.Commons
 import qs.Ui
@@ -18,10 +19,35 @@ Column {
     if (settingsOpen) return "settings"
     if (!vault.initialized) return "setup"
     if (!vault.unlocked) return "locked"
+    if (codesEntry !== null) return "codes"
     return editing ? "edit" : "list"
   }
 
   property bool editing: false
+  // The value being edited is 2FA backup codes, one per line.
+  property bool editCodes: false
+  // The backup-code key being shown, its codes as { code, used }, and the
+  // selected one.
+  property var codesEntry: null
+  property var codes: []
+  property int codeIndex: 0
+
+  // Existing groups offered under the env field while it has focus;
+  // envIndex is the highlighted one, -1 for none.
+  property int envIndex: -1
+  property bool envListClosed: false
+  readonly property var envSuggestions: {
+    var typed = editEnv.text.trim()
+    var terms = typed.toLowerCase().split(/\s+/).filter(function(t) { return t !== "" })
+    var out = []
+    vault.entries.forEach(function(e) {
+      if (out.indexOf(e.env) !== -1) return
+      var env = e.env.toLowerCase()
+      if (terms.every(function(t) { return env.indexOf(t) !== -1 })) out.push(e.env)
+    })
+    return out.length === 1 && out[0] === typed ? [] : out
+  }
+  readonly property bool envListOpen: mode === "edit" && editEnv.activeFocus && !envListClosed && envSuggestions.length > 0
   property bool settingsOpen: false
   // Auto-lock minutes being edited in the settings; 0 = never.
   property int settingsTtl: 15
@@ -71,7 +97,7 @@ Column {
       var e = filtered[i]
       if (!group || group.env !== e.env) { group = { header: true, env: e.env, count: 0 }; out.push(group) }
       group.count++
-      out.push({ header: false, env: e.env, key: e.key, entryIndex: i })
+      out.push({ header: false, env: e.env, key: e.key, codes: e.codes, entryIndex: i })
     }
     return out
   }
@@ -87,13 +113,15 @@ Column {
     function onUnlockedChanged() {
       if (view.vault.unlocked) return
       view.cancelEdit()
+      view.closeCodes()
       view.renamingEnv = ""
       view.deleteCandidate = null
     }
   }
 
   function focusInput() {
-    var target = { setup: setupPass, locked: unlockPass, list: search, settings: settingsDir, edit: editEnv.text === "" ? editEnv : (editKey.text === "" ? editKey : editValue) }[view.mode]
+    var value = view.editCodes ? codesArea : editValue
+    var target = { setup: setupPass, locked: unlockPass, list: search, settings: settingsDir, codes: codesList, edit: editEnv.text === "" ? editEnv : (editKey.text === "" ? editKey : value) }[view.mode]
     if (!target) return
     if (target === search) search.selectAll()
     target.forceActiveFocus()
@@ -106,12 +134,15 @@ Column {
     setupConfirm.text = ""
     unlockPass.text = ""
     view.deleteCandidate = null
+    view.closeCodes()
   }
 
   // Escape: leave a rename or the editor first, then let the host close.
   function back() {
     if (view.settingsOpen) { view.settingsOpen = false; return true }
     if (view.renamingEnv !== "") { view.cancelRename(); return true }
+    if (view.mode === "codes") { view.closeCodes(); return true }
+    if (view.envListOpen) { view.envListClosed = true; return true }
     if (view.mode !== "edit") return false
     view.cancelEdit()
     return true
@@ -142,8 +173,9 @@ Column {
   function cycleFocus(direction) {
     var fields = {
       setup: [setupPass, setupConfirm],
-      edit: [editEnv, editKey, editValue],
-      settings: [settingsDir, syncChoice].concat(settingsRemote.visible ? [settingsRemote] : []).concat([lockSlider, ttlField.field, lockToggle])
+      edit: [editEnv, editKey, codesToggle, view.editCodes ? codesArea : editValue],
+      settings: [settingsDir, githubToggle].concat(githubToggle.checked ? [settingsRemote] : [])
+        .concat([driveToggle]).concat(driveToggle.checked ? [settingsDrive, driveIdentityToggle] : []).concat([lockSlider, ttlField.field, lockToggle])
     }[view.mode]
     if (!fields) return false
     var current = fields.findIndex(function(f) { return f.activeFocus })
@@ -154,6 +186,16 @@ Column {
   }
 
   function moveSelection(delta) {
+    if (view.envListOpen) {
+      view.envIndex = Math.max(-1, Math.min(view.envIndex + delta, view.envSuggestions.length - 1))
+      if (view.envIndex >= 0) envList.positionViewAtIndex(view.envIndex, ListView.Contain)
+      return
+    }
+    if (view.mode === "codes" && view.codes.length > 0) {
+      view.codeIndex = Math.max(0, Math.min(view.codeIndex + delta, view.codes.length - 1))
+      codesList.positionViewAtIndex(view.codeIndex, ListView.Contain)
+      return
+    }
     if (view.mode !== "list" || view.filtered.length === 0) return
     view.selectedIndex = Math.max(0, Math.min(view.selectedIndex + delta, view.filtered.length - 1))
     var at = view.rows.findIndex(function(r) { return !r.header && r.entryIndex === view.selectedIndex })
@@ -164,19 +206,25 @@ Column {
   function entryId(e) { return e.env + "\n" + e.key }
 
   function copyEntry(e, what) {
+    // Backup codes open as a list instead, to copy one code at a time; their
+    // name or KEY=value line is no use on the clipboard.
+    if (e.codes) { view.openCodes(e); return }
     view.vault.copy(e.env, e.key, what)
     view.copiedId = view.entryId(e)
     view.copiedWhat = what
     copiedTimer.restart()
   }
 
-  function startAdd() {
+  // env: the group to add to; otherwise the selected key's group.
+  function startAdd(env) {
     var current = view.filtered[view.selectedIndex]
     view.editOldEnv = ""
     view.editOldKey = ""
-    editEnv.text = current ? current.env : ""
+    editEnv.text = env || (current ? current.env : "")
     editKey.text = ""
     editValue.text = ""
+    codesArea.text = ""
+    view.editCodes = false
     view.showValue = false
     view.editing = true
   }
@@ -187,10 +235,61 @@ Column {
       view.editOldKey = e.key
       editEnv.text = e.env
       editKey.text = e.key
-      editValue.text = value
+      view.editCodes = !!e.codes
+      editValue.text = e.codes ? "" : value
+      codesArea.text = e.codes ? value.split(",").join("\n") : ""
       view.showValue = false
       view.editing = true
     })
+  }
+
+  // Carries what's typed over: comma-separated in the value field, one code
+  // per line in the codes field.
+  function setEditCodes(on) {
+    if (on === view.editCodes) return
+    function parts(text, sep) {
+      return text.split(sep).map(function(s) { return s.trim() }).filter(function(s) { return s !== "" })
+    }
+    if (on) codesArea.text = parts(editValue.text, ",").join("\n")
+    else editValue.text = parts(codesArea.text, "\n").join(",")
+    view.editCodes = on
+  }
+
+  function openCodes(e) {
+    view.vault.reveal(e.env, e.key, function(value) {
+      view.codes = value === "" ? [] : value.split(",").map(function(c) {
+        return { code: c.replace(/^~/, ""), used: c.charAt(0) === "~" }
+      })
+      view.codeIndex = Math.max(0, view.codes.findIndex(function(c) { return !c.used }))
+      view.showValue = false
+      view.codesEntry = e
+    })
+  }
+
+  function closeCodes() {
+    view.codesEntry = null
+    view.codes = []
+  }
+
+  function markCode(i, used) {
+    if (!view.codes[i]) return
+    var next = view.codes.slice()
+    next[i] = { code: next[i].code, used: used }
+    view.codes = next
+  }
+
+  function copyCode(i) {
+    var e = view.codesEntry
+    if (!e || !view.codes[i] || view.vault.busy) return
+    view.vault.useCode(e.env, e.key, i + 1, "", function() { view.markCode(i, true) })
+    view.copiedId = "code\n" + i
+    copiedTimer.restart()
+  }
+
+  function toggleCode(i) {
+    var e = view.codesEntry, c = view.codes[i]
+    if (!e || !c || view.vault.busy) return
+    view.vault.useCode(e.env, e.key, i + 1, c.used ? "unused" : "used", function() { view.markCode(i, !c.used) })
   }
 
   function editSelected() {
@@ -214,8 +313,22 @@ Column {
     else editValue.forceActiveFocus()
   }
 
+  // Ctrl+D in the editor deletes the key being edited.
+  function editorKey(event) {
+    if (event.key !== Qt.Key_D || !(event.modifiers & Qt.ControlModifier)) return
+    view.deleteEditing()
+    event.accepted = true
+  }
+
+  function pickEnv(env) {
+    editEnv.text = env
+    view.envListClosed = true
+    view.focusInput()
+  }
+
   function cancelEdit() {
     editValue.text = ""
+    codesArea.text = ""
     view.editing = false
   }
 
@@ -227,39 +340,63 @@ Column {
       return
     }
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      view.vault.error = "Key must be letters, digits and underscores"
+      // 2FA_BACKUP_CODES -> BACKUP_CODES_2FA
+      var lead = /^([0-9][A-Za-z0-9]*)_(.+)$/.exec(key)
+      // Invisible characters spelled out, so a key that looks right shows why it isn't.
+      var shown = key.replace(/[^\x21-\x7e]/g, function(c) { return "<U+" + c.charCodeAt(0).toString(16).toUpperCase() + ">" })
+      view.vault.error = /^[0-9]/.test(key)
+        ? "Key can't start with a digit, like an env var: try " + (lead ? lead[2] + "_" + lead[1] : "_" + key)
+        : "Key must be letters, digits and underscores, got: " + (shown || "nothing")
       return
     }
-    view.vault.save(env, key, editValue.text, view.editOldEnv, view.editOldKey, function() { view.cancelEdit() })
+    var value = view.editCodes ? codesArea.text : editValue.text
+    view.vault.save(env, key, value, view.editOldEnv, view.editOldKey, view.editCodes, function() { view.cancelEdit() })
   }
 
-  // Deleting always goes through the host's confirm dialog.
-  function requestDelete(e) {
-    view.deleteCandidate = e
+  // Deleting is only offered while editing a key or renaming a group, and
+  // always goes through the host's confirm dialog. A group's candidate has
+  // an empty key and its key count.
+  function deleteEditing() {
+    if (view.mode !== "edit" || view.editOldKey === "") return
+    view.deleteCandidate = { env: view.editOldEnv, key: view.editOldKey }
   }
 
-  function deleteSelected() {
-    var e = view.filtered[view.selectedIndex]
-    if (e) view.requestDelete(e)
+  function deleteGroup(env) {
+    var count = view.vault.entries.filter(function(e) { return e.env === env }).length
+    view.deleteCandidate = { env: env, key: "", count: count }
   }
 
   function confirmDelete() {
     var e = view.deleteCandidate
     view.deleteCandidate = null
-    if (e) view.vault.remove(e.env, e.key)
+    if (!e) return
+    if (e.key === "") {
+      view.cancelRename()
+      view.vault.removeEnv(e.env)
+    } else {
+      view.cancelEdit()
+      view.vault.remove(e.env, e.key)
+    }
     Qt.callLater(view.focusInput)
   }
 
+  // Back to the editor, or out of the rename for a group.
   function cancelDelete() {
+    var e = view.deleteCandidate
     view.deleteCandidate = null
-    Qt.callLater(view.focusInput)
+    if (e && e.key === "") view.cancelRename()
+    else Qt.callLater(view.focusInput)
   }
 
   function openSettings() {
     var c = view.vault.config
+    var sync = c.sync || ["github"]
     settingsDir.text = c.dir || ""
-    syncChoice.value = c.sync || "github"
+    githubToggle.checked = sync.indexOf("github") !== -1
     settingsRemote.text = c.remote || ""
+    driveToggle.checked = sync.indexOf("drive") !== -1
+    settingsDrive.text = c.drive || ""
+    driveIdentityToggle.checked = c.driveIdentity === true
     view.settingsTtl = Math.round((c.ttl === undefined ? 900 : c.ttl) / 60)
     lockToggle.checked = c.lockOnScreenLock !== false
     settingsScroll.contentY = 0
@@ -267,14 +404,26 @@ Column {
   }
 
   // Only what changed, in an order where each step can rely on the last:
-  // the repo folder first, so a remote lands on the right repo.
+  // the repo folder first, so a remote lands on the right repo, and the
+  // targets' remotes before they're switched on. A target switched off
+  // keeps its remote, for when it's switched back on.
   function saveSettings() {
     var c = view.vault.config, changes = []
+    if (driveToggle.checked && settingsDrive.text.trim() === "") {
+      view.vault.error = "Network drive needs a folder"
+      settingsDrive.forceActiveFocus()
+      return
+    }
     var dir = settingsDir.text.trim()
     if (dir !== (c.dir || "")) changes.push(["dir", dir])
-    if (syncChoice.value !== (c.sync || "github")) changes.push(["sync", syncChoice.value])
-    if (syncChoice.value === "github" && settingsRemote.text.trim() !== (c.remote || ""))
+    if (githubToggle.checked && settingsRemote.text.trim() !== (c.remote || ""))
       changes.push(["remote", settingsRemote.text.trim()])
+    if (driveToggle.checked && settingsDrive.text.trim() !== (c.drive || ""))
+      changes.push(["drive", settingsDrive.text.trim()])
+    if (driveIdentityToggle.checked !== (c.driveIdentity === true))
+      changes.push(["drive-identity", driveIdentityToggle.checked ? "true" : "false"])
+    var sync = [githubToggle.checked ? "github" : "", driveToggle.checked ? "drive" : ""].filter(function(t) { return t }).join(",") || "local"
+    if (sync !== ((c.sync || ["github"]).join(",") || "local")) changes.push(["sync", sync])
     if (view.settingsTtl * 60 !== (c.ttl === undefined ? 900 : c.ttl)) changes.push(["ttl", view.settingsTtl * 60])
     if (lockToggle.checked !== (c.lockOnScreenLock !== false))
       changes.push(["lock-on-screen-lock", lockToggle.checked ? "true" : "false"])
@@ -364,10 +513,10 @@ Column {
       }
       PanelActionButton {
         iconText: view.vault.syncing ? "" : String.fromCodePoint(0xF04E6)
-        tooltipText: view.vault.remote ? "Sync with GitHub" : "No git remote"
+        tooltipText: view.vault.remote ? "Sync now" : "No sync target set up"
         foreground: view.foreground
         fontFamily: view.fontFamily
-        visible: view.vault.unlocked && view.vault.config.sync !== "local" && view.mode !== "settings"
+        visible: view.vault.unlocked && (view.vault.config.sync || ["github"]).length > 0 && view.mode !== "settings"
         enabled: view.vault.remote && !view.vault.busy
         onClicked: view.vault.sync()
 
@@ -512,13 +661,7 @@ Column {
       else if (ctrl && event.key === Qt.Key_N) { view.startAdd(); event.accepted = true }
       else if (ctrl && event.key === Qt.Key_Comma) { view.openSettings(); event.accepted = true }
       else if (ctrl && event.key === Qt.Key_E) { view.editSelected(); event.accepted = true }
-      else if (ctrl && event.key === Qt.Key_D) { view.deleteSelected(); event.accepted = true }
       else if (event.key === Qt.Key_Insert) { view.editSelected(); event.accepted = true }
-      // Delete only when it has nothing to delete in the field itself.
-      else if (event.key === Qt.Key_Delete && search.selectedText === "" && search.cursorPosition === search.text.length) {
-        view.deleteSelected()
-        event.accepted = true
-      }
     }
   }
 
@@ -552,7 +695,6 @@ Column {
       readonly property bool header: modelData.header === true
       readonly property string rowId: view.entryId(modelData)
       readonly property bool selected: !header && view.selectedIndex === modelData.entryIndex
-      readonly property bool confirming: view.deleteCandidate !== null && view.entryId(view.deleteCandidate) === rowId
       readonly property string copied: view.copiedId === rowId ? view.copiedWhat : ""
 
       width: ListView.view.width
@@ -621,12 +763,34 @@ Column {
             forceActiveFocus()
           }
           onAccepted: view.submitRename(row.modelData.env, text)
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)) {
+              view.deleteGroup(row.modelData.env)
+              event.accepted = true
+            }
+          }
+        }
+
+        // Adds a key to the group; while renaming, deletes the group.
+        PanelActionButton {
+          id: groupAction
+          anchors.right: parent.right
+          anchors.rightMargin: Style.spacing.md
+          anchors.verticalCenter: sectionCount.verticalCenter
+          iconText: String.fromCodePoint(row.renaming ? 0xF01B4 : 0xF0415)
+          tooltipText: (row.renaming ? "Delete " : "Add to ") + row.modelData.env
+          foreground: row.renaming ? Color.urgent : Util.alpha(view.foreground, 0.4)
+          hoverColor: row.renaming ? Color.urgent : view.foreground
+          fontFamily: view.fontFamily
+          enabled: !view.vault.busy
+          visible: row.header
+          onClicked: row.renaming ? view.deleteGroup(row.modelData.env) : view.startAdd(row.modelData.env)
         }
 
         Text {
           id: sectionCount
-          anchors.right: parent.right
-          anchors.rightMargin: Style.spacing.xl
+          anchors.right: groupAction.left
+          anchors.rightMargin: Style.spacing.lg
           anchors.verticalCenter: row.renaming ? renameField.verticalCenter : sectionTitle.verticalCenter
           text: row.header ? row.modelData.count + (row.modelData.count === 1 ? " key" : " keys") : ""
           color: Qt.darker(view.foreground, 1.6)
@@ -683,7 +847,7 @@ Column {
           anchors.right: divider.left
           anchors.rightMargin: Style.spacing.xxl
           anchors.verticalCenter: parent.verticalCenter
-          text: "••••••••"
+          text: row.modelData.codes ? row.modelData.codes.left + " of " + row.modelData.codes.total + " left" : "••••••••"
           color: valueMouse.containsMouse || row.copied === "value" || row.copied === "line" ? Color.accent
             : (row.selected ? view.foreground : Util.alpha(view.foreground, 0.5))
           font.family: view.fontFamily
@@ -725,14 +889,6 @@ Column {
             onHovered: function(isHovered) { if (isHovered) row.select() }
             onClicked: view.startEdit(row.modelData)
           }
-          PanelActionButton {
-            iconText: String.fromCodePoint(0xF01B4)
-            foreground: row.confirming ? Color.urgent : (row.selected ? view.foreground : Util.alpha(view.foreground, 0.4))
-            fontFamily: view.fontFamily
-            enabled: !view.vault.busy
-            onHovered: function(isHovered) { if (isHovered) row.select() }
-            onClicked: view.requestDelete(row.modelData)
-          }
         }
       }
     }
@@ -745,14 +901,84 @@ Column {
     spacing: Style.spacing.lg
     visible: view.mode === "edit"
 
-    TextField {
-      id: editEnv
+    // Above the fields below it, so the group list can drop over them.
+    Item {
       width: parent.width
-      placeholderText: "project/env, e.g. acme-api/production"
-      foreground: view.foreground
-      font.family: view.fontFamily
-      onTextChanged: view.splitAssignment(editEnv)
-      onAccepted: editKey.forceActiveFocus()
+      height: editEnv.height
+      z: 1
+
+      TextField {
+        id: editEnv
+        width: parent.width
+        placeholderText: "project/env, e.g. acme-api/production"
+        foreground: view.foreground
+        font.family: view.fontFamily
+        onTextChanged: {
+          view.envIndex = -1
+          view.envListClosed = false
+          view.splitAssignment(editEnv)
+        }
+        onActiveFocusChanged: if (activeFocus) view.envListClosed = false
+        Keys.onPressed: function(event) { view.editorKey(event) }
+        // A highlighted group is picked; otherwise what's typed stays.
+        onAccepted: {
+          if (view.envListOpen && view.envIndex >= 0) view.pickEnv(view.envSuggestions[view.envIndex])
+          else editKey.forceActiveFocus()
+        }
+      }
+
+      BorderSurface {
+        anchors.top: editEnv.bottom
+        anchors.topMargin: Style.spacing.xs
+        width: parent.width
+        height: envList.height + 2 * Style.spacing.xs
+        visible: view.envListOpen
+        color: Color.popups.background
+        borderSpec: Border.controlSpec("normal", view.foreground, Color.accent)
+        radius: Style.cornerRadius
+
+        ListView {
+          id: envList
+          x: Style.spacing.xs
+          y: Style.spacing.xs
+          width: parent.width - 2 * Style.spacing.xs
+          height: Math.min(count, 6) * Style.spacing.popupRowHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          model: view.envSuggestions
+
+          delegate: CursorSurface {
+            id: envRow
+            required property var modelData
+            required property int index
+            width: ListView.view.width
+            height: Style.spacing.popupRowHeight
+            hasCursor: view.envIndex === index
+            foreground: view.foreground
+
+            Text {
+              anchors.left: parent.left
+              anchors.leftMargin: Style.spacing.xl
+              anchors.right: parent.right
+              anchors.rightMargin: Style.spacing.xl
+              anchors.verticalCenter: parent.verticalCenter
+              elide: Text.ElideRight
+              text: envRow.modelData
+              color: view.foreground
+              font.family: view.fontFamily
+              font.pixelSize: Style.font.body
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onContainsMouseChanged: if (containsMouse) view.envIndex = envRow.index
+              onClicked: view.pickEnv(envRow.modelData)
+            }
+          }
+        }
+      }
     }
 
     TextField {
@@ -762,12 +988,86 @@ Column {
       foreground: view.foreground
       font.family: view.fontFamily
       onTextChanged: view.splitAssignment(editKey)
-      onAccepted: editValue.forceActiveFocus()
+      onAccepted: (view.editCodes ? codesArea : editValue).forceActiveFocus()
+      Keys.onPressed: function(event) { view.editorKey(event) }
+    }
+
+    // A plain row like the settings' toggle.
+    Item {
+      id: codesToggle
+      width: parent.width
+      height: Math.max(codesToggleText.height, codesSwitch.height)
+      activeFocusOnTab: true
+      Keys.onSpacePressed: view.setEditCodes(!view.editCodes)
+      Keys.onReturnPressed: view.setEditCodes(!view.editCodes)
+
+      FieldLabel {
+        id: codesToggleText
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        text: "2FA backup codes"
+      }
+
+      ToggleSwitch {
+        id: codesSwitch
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        checked: view.editCodes
+        interactive: false
+        hasCursor: codesToggle.activeFocus
+        foreground: view.foreground
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: view.setEditCodes(!view.editCodes)
+      }
+    }
+
+    QQC.ScrollView {
+      width: parent.width
+      height: Style.space(180)
+      visible: view.editCodes
+
+      QQC.TextArea {
+        id: codesArea
+        placeholderText: "One code per line. Used ones start with ~"
+        color: view.foreground
+        placeholderTextColor: Qt.darker(view.foreground, 1.6)
+        selectionColor: Style.selectionFillFor(view.foreground, Color.accent)
+        selectedTextColor: view.foreground
+        font.family: view.fontFamily
+        font.pixelSize: Style.font.body
+        leftPadding: Style.spacing.controlPaddingX
+        rightPadding: Style.spacing.controlPaddingX
+        topPadding: Style.spacing.inputPaddingY
+        bottomPadding: Style.spacing.inputPaddingY
+        background: BorderSurface {
+          color: Style.controlFill(codesArea.activeFocus, codesArea.hovered, view.foreground, Color.accent)
+          borderSpec: Border.controlSpec(codesArea.activeFocus ? "focus" : (codesArea.hovered ? "hover-cursor" : "normal"), view.foreground, Color.accent)
+          radius: Style.cornerRadius
+        }
+        // Enter starts a new line, so Ctrl+Enter saves; Tab moves on
+        // rather than typing a tab.
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+            view.cycleFocus(event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+            event.accepted = true
+          }
+          else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
+            view.save()
+            event.accepted = true
+          }
+          else view.editorKey(event)
+        }
+      }
     }
 
     Item {
       width: parent.width
       height: editValue.height
+      visible: !view.editCodes
 
       TextField {
         id: editValue
@@ -779,6 +1079,7 @@ Column {
         foreground: view.foreground
         font.family: view.fontFamily
         onAccepted: view.save()
+        Keys.onPressed: function(event) { view.editorKey(event) }
       }
 
       PanelActionButton {
@@ -792,22 +1093,188 @@ Column {
       }
     }
 
-    Row {
-      spacing: Style.spacing.controlGap
+    Item {
+      width: parent.width
+      height: editButtons.height
 
+      Row {
+        id: editButtons
+        spacing: Style.spacing.controlGap
+
+        Button {
+          text: view.editOldKey === "" ? "Add" : "Save"
+          bordered: true
+          foreground: view.foreground
+          fontFamily: view.fontFamily
+          enabled: !view.vault.busy
+          onClicked: view.save()
+        }
+        Button {
+          text: "Cancel"
+          foreground: view.foreground
+          fontFamily: view.fontFamily
+          onClicked: view.cancelEdit()
+        }
+      }
+
+      // Only for a key that exists; it deletes the saved key, whatever the
+      // fields have been changed to.
       Button {
-        text: view.editOldKey === "" ? "Add" : "Save"
-        bordered: true
-        foreground: view.foreground
+        anchors.right: parent.right
+        visible: view.editOldKey !== ""
+        text: "Delete"
+        foreground: Color.urgent
         fontFamily: view.fontFamily
         enabled: !view.vault.busy
-        onClicked: view.save()
+        onClicked: view.deleteEditing()
       }
-      Button {
-        text: "Cancel"
+    }
+
+    // The text fields call this themselves, before they can take Ctrl+D
+    // as delete-forward; other items let it bubble up to here.
+    Keys.onPressed: function(event) { view.editorKey(event) }
+  }
+
+  // --- backup codes -------------------------------------------------------------
+
+  Item {
+    width: parent.width
+    visible: view.mode === "codes"
+    height: visible ? Math.max(0, view.height - y - footer.height - view.spacing) : 0
+
+    Item {
+      id: codesHead
+      width: parent.width
+      height: Math.max(codesTitle.height, codesEye.height)
+
+      PanelSectionHeader {
+        id: codesTitle
+        anchors.left: parent.left
+        anchors.leftMargin: Style.spacing.xl
+        anchors.right: codesLeft.left
+        anchors.rightMargin: Style.spacing.lg
+        anchors.verticalCenter: parent.verticalCenter
+        elide: Text.ElideRight
+        text: view.codesEntry ? view.codesEntry.env + " · " + view.codesEntry.key : ""
         foreground: view.foreground
         fontFamily: view.fontFamily
-        onClicked: view.cancelEdit()
+      }
+
+      Text {
+        id: codesLeft
+        anchors.right: codesEye.left
+        anchors.rightMargin: Style.spacing.lg
+        anchors.verticalCenter: parent.verticalCenter
+        readonly property int unused: view.codes.filter(function(c) { return !c.used }).length
+        text: unused + " of " + view.codes.length + " left"
+        color: unused === 0 ? Color.urgent : Qt.darker(view.foreground, 1.6)
+        font.family: view.fontFamily
+        font.pixelSize: Style.font.caption
+      }
+
+      PanelActionButton {
+        id: codesEye
+        anchors.right: parent.right
+        anchors.rightMargin: Style.spacing.md
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: String.fromCodePoint(view.showValue ? 0xF0209 : 0xF0208)
+        tooltipText: view.showValue ? "Hide codes" : "Show codes"
+        foreground: view.foreground
+        fontFamily: view.fontFamily
+        onClicked: view.showValue = !view.showValue
+      }
+    }
+
+    Text {
+      anchors.top: codesHead.bottom
+      anchors.topMargin: Style.spacing.lg
+      width: parent.width
+      visible: view.codes.length === 0
+      horizontalAlignment: Text.AlignHCenter
+      text: "No codes yet. Edit the key to add some."
+      color: Util.alpha(view.foreground, 0.5)
+      font.family: view.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+
+    ListView {
+      id: codesList
+      anchors.top: codesHead.bottom
+      anchors.topMargin: Style.spacing.lg
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      spacing: Style.spacing.xxs
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+      // Up/Down go to the host, which moves view.codeIndex.
+      keyNavigationEnabled: false
+      model: view.codes
+
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { view.copyCode(view.codeIndex); event.accepted = true }
+        else if (event.key === Qt.Key_Space) { view.toggleCode(view.codeIndex); event.accepted = true }
+      }
+
+      delegate: CursorSurface {
+        id: codeRow
+        required property var modelData
+        required property int index
+        readonly property bool selected: view.codeIndex === index
+        readonly property bool copied: view.copiedId === "code\n" + index
+
+        width: ListView.view.width
+        height: Style.spacing.popupRowHeight + Style.spacing.rowPaddingX
+        hasCursor: selected
+        foreground: view.foreground
+
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onContainsMouseChanged: if (containsMouse) view.codeIndex = codeRow.index
+          onClicked: view.copyCode(codeRow.index)
+        }
+
+        Text {
+          id: codeNumber
+          anchors.left: parent.left
+          anchors.leftMargin: Style.spacing.xl
+          anchors.verticalCenter: parent.verticalCenter
+          width: Style.space(28)
+          text: (codeRow.index + 1) + "."
+          color: Qt.darker(view.foreground, 1.6)
+          font.family: view.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        Text {
+          anchors.left: codeNumber.right
+          anchors.right: codeAction.left
+          anchors.rightMargin: Style.spacing.xxl
+          anchors.verticalCenter: parent.verticalCenter
+          elide: Text.ElideRight
+          text: view.showValue ? codeRow.modelData.code : "••••••••"
+          font.strikeout: codeRow.modelData.used
+          color: codeRow.copied ? Color.accent
+            : (codeRow.modelData.used ? Util.alpha(view.foreground, 0.4) : view.foreground)
+          font.family: view.fontFamily
+          font.pixelSize: Style.font.body
+        }
+
+        PanelActionButton {
+          id: codeAction
+          anchors.right: parent.right
+          anchors.rightMargin: Style.spacing.md
+          anchors.verticalCenter: parent.verticalCenter
+          iconText: String.fromCodePoint(codeRow.modelData.used ? 0xF054C : 0xF012C)
+          tooltipText: codeRow.modelData.used ? "Mark unused" : "Mark used"
+          foreground: codeRow.selected ? view.foreground : Util.alpha(view.foreground, 0.4)
+          fontFamily: view.fontFamily
+          enabled: !view.vault.busy
+          onHovered: function(isHovered) { if (isHovered) view.codeIndex = codeRow.index }
+          onClicked: view.toggleCode(codeRow.index)
+        }
       }
     }
   }
@@ -827,6 +1294,49 @@ Column {
     color: Qt.darker(view.foreground, 1.6)
     font.family: view.fontFamily
     font.pixelSize: Style.font.caption
+  }
+
+  // A settings switch with a label and help text, laid out like the lock
+  // toggle below.
+  component SettingToggle: Item {
+    id: toggle
+    property bool checked: false
+    property string label: ""
+    property string help: ""
+    width: parent ? parent.width : implicitWidth
+    height: Math.max(toggleText.height, toggleSwitch.height)
+    activeFocusOnTab: true
+    onActiveFocusChanged: if (activeFocus) view.revealSetting(toggle)
+    Keys.onSpacePressed: toggle.checked = !toggle.checked
+    Keys.onReturnPressed: toggle.checked = !toggle.checked
+
+    Column {
+      id: toggleText
+      anchors.left: parent.left
+      anchors.right: toggleSwitch.left
+      anchors.rightMargin: Style.spacing.xxl
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.spacing.sm
+
+      FieldLabel { text: toggle.label }
+      FieldHelp { text: toggle.help; visible: toggle.help !== "" }
+    }
+
+    ToggleSwitch {
+      id: toggleSwitch
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      checked: toggle.checked
+      interactive: false
+      hasCursor: toggle.activeFocus
+      foreground: view.foreground
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: toggle.checked = !toggle.checked
+    }
   }
 
   // Scrolls the settings so a field reached with Tab isn't hidden. Qt moves
@@ -894,44 +1404,102 @@ Column {
             }
             FieldHelp { text: "An existing secrets repo, or an empty folder to start a new one." }
           }
+        }
+
+        PanelSeparator { foreground: view.foreground }
+
+        // --- sync ---
+
+        // Every change is pushed to each target that's on.
+        Column {
+          width: parent.width
+          spacing: Style.spacing.xxl
+
+          PanelSectionHeader {
+            text: "Sync"
+            foreground: view.foreground
+            fontFamily: view.fontFamily
+          }
 
           Column {
             width: parent.width
-            spacing: Style.spacing.sm
+            spacing: Style.spacing.lg
 
-            FieldLabel { text: "Sync" }
-            ButtonGroup {
-              id: syncChoice
-              onActiveFocusChanged: if (activeFocus) view.revealSetting(syncChoice)
-              options: [{ value: "github", label: "GitHub" }, { value: "local", label: "Local only" }]
-              value: "github"
-              foreground: view.foreground
-              fontFamily: view.fontFamily
-              onChanged: function(v) { syncChoice.value = v }
+            SettingToggle {
+              id: githubToggle
+              label: "GitHub"
+              help: view.vault.config.githubUser
+                ? "Signed in with gh as " + view.vault.config.githubUser + "."
+                : "Not signed in with gh (gh auth login), but any git URL you can push to works."
             }
-            FieldHelp {
-              text: syncChoice.value === "github"
-                ? "Every change is committed and pushed to your remote."
-                : "Changes are committed on this machine and never pushed."
+
+            TextField {
+              id: settingsRemote
+              onActiveFocusChanged: if (activeFocus) view.revealSetting(settingsRemote)
+              visible: githubToggle.checked
+              width: parent.width
+              placeholderText: "repo URL, e.g. git@github.com:" + (view.vault.config.githubUser || "you") + "/secrets.git"
+              foreground: view.foreground
+              font.family: view.fontFamily
+              onAccepted: view.saveSettings()
+            }
+
+            Row {
+              visible: githubToggle.checked
+              width: parent.width
+              spacing: Style.spacing.controlGap
+
+              Button {
+                visible: settingsRemote.text.trim() === "" && !!view.vault.config.githubUser
+                text: "Create private repo"
+                bordered: true
+                foreground: view.foreground
+                fontFamily: view.fontFamily
+                enabled: !view.vault.busy
+                onClicked: view.vault.createGithubRepo(function(url) { settingsRemote.text = url })
+              }
+              FieldHelp {
+                anchors.verticalCenter: parent.verticalCenter
+                width: undefined
+                text: settingsRemote.text.trim() === "" && view.vault.config.githubUser
+                  ? "named secrets, or paste a repo URL"
+                  : "Use a private repo."
+              }
             }
           }
 
           Column {
             width: parent.width
-            spacing: Style.spacing.sm
-            visible: syncChoice.value === "github"
+            spacing: Style.spacing.lg
 
-            FieldLabel { text: "Remote URL" }
+            SettingToggle {
+              id: driveToggle
+              label: "Network drive"
+              help: "A git repo in a folder, like a mounted share. If the drive isn't mounted, changes wait for the next sync."
+            }
+
             TextField {
-              id: settingsRemote
-              onActiveFocusChanged: if (activeFocus) view.revealSetting(settingsRemote)
+              id: settingsDrive
+              onActiveFocusChanged: if (activeFocus) view.revealSetting(settingsDrive)
+              visible: driveToggle.checked
               width: parent.width
-              placeholderText: "git@github.com:you/secrets.git"
+              placeholderText: "folder, e.g. /mnt/barracuda/secrets"
               foreground: view.foreground
               font.family: view.fontFamily
               onAccepted: view.saveSettings()
             }
-            FieldHelp { text: "Use a private repo." }
+
+            SettingToggle {
+              id: driveIdentityToggle
+              visible: driveToggle.checked
+              label: "Keep a copy of my identity there"
+              help: "So a lost laptop doesn't lock you out. Your passphrase protects it, but anyone who can read the share could try to guess it."
+            }
+          }
+
+          FieldHelp {
+            visible: !githubToggle.checked && !driveToggle.checked
+            text: "Changes are committed on this machine and never pushed."
           }
         }
 
@@ -1110,9 +1678,12 @@ Column {
 
     readonly property string hint: {
       if (view.mode === "settings") return "↵ save   Tab move   Esc cancel"
-      if (view.renamingEnv !== "") return "↵ rename   Esc cancel"
-      if (view.mode === "list") return "↵ value  ⇧↵ name  ⌃↵ line  ⌃N new  Ins edit  Del delete"
-      if (view.mode === "edit") return "↵ next / save   Tab move   Esc cancel"
+      if (view.renamingEnv !== "") return "↵ rename   ⌃D delete group   Esc cancel"
+      if (view.mode === "list") return "↵ value  ⇧↵ name  ⌃↵ line  ⌃N new  Ins edit"
+      if (view.mode === "codes") return "↵ copy & mark used   Space mark used/unused   Esc back"
+      if (view.envListOpen) return "↑↓ pick a group   ↵ choose   Esc close"
+      if (view.mode === "edit")
+        return (view.editCodes ? "⌃↵ save" : "↵ next / save") + "   Tab move" + (view.editOldKey !== "" ? "   ⌃D delete" : "") + "   Esc cancel"
       return ""
     }
 

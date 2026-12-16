@@ -110,6 +110,15 @@ Item {
     })
   }
 
+  // Creates a private repo with gh and makes it the GitHub remote; done gets its URL.
+  function createGithubRepo(done) {
+    act(["github-repo"], "", function(out) {
+      root.say("Created a private GitHub repo")
+      root.loadConfig()
+      done(out.trim())
+    })
+  }
+
   function loadIndex() {
     run(["index"], "", function(code, out, err) {
       if (code !== 0) { root.fail(err); return }
@@ -143,11 +152,24 @@ Item {
   }
 
   // Renaming (new env or key) writes the new entry first, then drops the old.
-  function save(env, key, value, oldEnv, oldKey, done) {
-    act(["set", env, key], value, function() {
+  // codes: the value is 2FA backup codes, one per line.
+  function save(env, key, value, oldEnv, oldKey, codes, done) {
+    act(["set", env, key].concat(codes ? ["--codes"] : []), value, function() {
       var renamed = oldKey !== "" && (oldEnv !== env || oldKey !== key)
       if (!renamed) { root.say("Saved " + key); root.refresh(true); done(); return }
       root.act(["rm", oldEnv, oldKey], "", function() { root.say("Saved " + key); root.refresh(true); done() })
+    })
+  }
+
+  // Backup code n (from 1): copies it and marks it used, or with mark
+  // "used" / "unused" only marks it.
+  function useCode(env, key, n, mark, done) {
+    var args = ["code", env, key, String(n)]
+    if (mark) args.push("--" + mark)
+    act(args, "", function() {
+      root.say(mark ? "Marked code " + n + " " + mark : "Copied code " + n)
+      root.refresh(true)
+      done()
     })
   }
 
@@ -157,6 +179,10 @@ Item {
 
   function remove(env, key) {
     act(["rm", env, key], "", function() { root.say("Deleted " + key); root.refresh(true) })
+  }
+
+  function removeEnv(env) {
+    act(["rm", env], "", function() { root.say("Deleted " + env); root.refresh(true) })
   }
 
   function sync() {
@@ -201,9 +227,12 @@ Item {
       }
 
       stdinEnabled: true
+      // Closing stdin after the input gives the CLI its end of input, which
+      // `set --codes` reads up to (and a plain `set` needs for an empty value).
       onStarted: {
         if (proc.input !== "") proc.write(proc.input + "\n")
         proc.input = ""
+        proc.stdinEnabled = false
       }
       stdout: StdioCollector {
         waitForEnd: true

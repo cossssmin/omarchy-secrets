@@ -13,9 +13,10 @@ Every `project/env` pair is a dotenv file encrypted with [age](https://github.co
 - Copy a value, a key name, or the whole `KEY=value` line
 - Add, edit, rename and delete, all from the keyboard if you like
 - Paste `MY_VAR=1234` (or `export MY_VAR="1234"`) into the key field and it's split into name and value for you
+- 2FA backup codes: copy one code at a time, and each one is marked used as you copy it
 - Deleting always asks for confirmation first
 - Locks itself when your screen locks, or after a timeout you choose
-- Every change is a git commit, pushed to GitHub in the background, or kept local-only if you prefer
+- Every change is a git commit, pushed in the background to GitHub, a network drive, or both, or kept local-only if you prefer
 - Refuses to encrypt if someone adds a key to your repo's recipients behind your back, and refuses to read any env file you didn't write yourself
 - A `secrets` CLI that does everything the window does, plus `secrets run` to start a command with an env loaded
 
@@ -60,9 +61,11 @@ Open the window and pick a passphrase. That creates:
 
 There's no way to recover the passphrase, so keep it somewhere safe.
 
-To back it up on GitHub, create a **private** repo, then open the settings (gear icon, or `Ctrl + ,`) and paste its URL into the remote field. Click the sync button once to push what's there; from then on, every change is pushed for you.
+To back it up on GitHub, open the settings (gear icon, or `Ctrl + ,`). If you're signed in with `gh`, click **Create private repo**; otherwise create a **private** repo yourself and paste its URL. Click the sync button once to push what's there; from then on, every change is pushed for you.
 
-Rather keep everything on this machine? Pick **Local only** in the settings instead.
+You can also sync to a network drive, like a NAS share mounted at `/mnt/barracuda`: turn on **Network drive** and give it a folder. A git repo gets created there, and every change is pushed to it as well, or only to it if you turn GitHub off.
+
+Rather keep everything on this machine? Turn both off.
 
 Tip: also create an offline backup key. Everything gets re-encrypted to it as well, so a lost passphrase or laptop doesn't mean lost secrets:
 
@@ -86,7 +89,25 @@ Copy `~/.config/secrets/identity.age` over (it's encrypted with your passphrase)
 | `Shift + Enter` | the name |
 | `Ctrl + Enter` | the `KEY=value` line |
 
-The pencil on a row edits that key. Click a group's name to rename it. The trash icon deletes the key, after you confirm.
+Groups are listed most recently changed first, and the keys in each group newest first; editing a key leaves it where it is.
+
+The pencil on a row edits that key. Click a group's name to rename it, or the `+` next to it to add a key to that group.
+
+Nothing gets deleted from the list itself, so a stray click or key can't remove anything. To delete a key, edit it and click **Delete**. To delete a whole group, click its name, then the trash icon next to the rename field. Either way you confirm first.
+
+When adding, the env field lists your existing groups as you type: pick one with `↑` / `↓` and `Enter`, or click it. Anything else you type starts a new group.
+
+### Backup codes
+
+To store 2FA backup codes, turn on **2FA backup codes** in the editor and paste them in, one per line. The row then shows how many are left instead of the dots, and clicking anywhere on it, name included (or `Enter`, with or without `Shift` / `Ctrl`), opens the list:
+
+| Key | Action |
+|-----|--------|
+| `Enter`, or click a code | Copy it and mark it used |
+| `Space`, or the check icon | Mark it used or unused, without copying |
+| `Esc` | Back to the list |
+
+Codes stay hidden until you click the eye. Used ones are struck through rather than deleted, and in the editor they start with `~`.
 
 ### Keyboard
 
@@ -95,13 +116,13 @@ The pencil on a row edits that key. Click a group's name to rename it. The trash
 | `↑` / `↓` | Move the selection |
 | `Ctrl + N` | Add a secret |
 | `Ctrl + E` or `Insert` | Edit the selected key |
-| `Ctrl + D` or `Delete` | Delete the selected key (after you confirm) |
 | `F2` | Rename the selected key's group |
+| `Ctrl + D` | In the editor, delete the key; while renaming, delete the group (after you confirm) |
 | `Ctrl + ,` | Open the settings |
 | `Tab` / `Shift + Tab` | Move between fields in the editor |
 | `Esc` | Leave the editor, rename or dialog, then close the window |
 
-`Delete` only deletes a key when there's nothing for it to delete in the search field, so typing a search never removes anything by accident. The confirm dialog opens with **Cancel** selected, so a reflexive `Enter` doesn't delete either.
+The confirm dialog opens with **Cancel** selected, so a reflexive `Enter` doesn't delete anything.
 
 ### CLI
 
@@ -112,6 +133,9 @@ secrets ls                                     # list envs
 secrets keys acme-api/production               # list key names
 secrets get acme-api/production STRIPE_KEY     # print a value
 secrets set acme-api/production STRIPE_KEY     # prompts for the value
+secrets set 2fa/github CODES --codes < codes   # store backup codes, one per line
+secrets code 2fa/github CODES                  # copy the next unused code and mark it used
+secrets code 2fa/github CODES 3 --unused       # mark code 3 unused again
 secrets rm acme-api/production STRIPE_KEY      # remove a key (or the whole env, without a KEY)
 secrets mv acme-api/staging acme-api/preview   # rename an env (needs to be unlocked)
 secrets export acme-api/production > .env     # dump an env as dotenv
@@ -131,7 +155,9 @@ Open the settings from the gear icon, or with `Ctrl + ,`:
 ![Secrets settings](preview-settings.png)
 
 - **Repo folder** - where the encrypted files live, `~/.local/share/secrets` by default. Point it at an existing secrets repo, or at an empty folder to start a new one there.
-- **Sync** - **GitHub** pushes every change to the remote you set, **Local only** commits but never pushes.
+- **Sync** - every change is pushed to each target that's on; with none on, changes are committed but never pushed.
+  - **GitHub** - the repo URL to push to. Signed in with `gh`, you can create a private repo right there.
+  - **Network drive** - a folder, say on a mounted share; the git repo lives in `secrets.git` inside it. If the drive isn't mounted, changes wait for the next sync. **Keep a copy of my identity there** (off by default) also copies `identity.age` into that folder, so a lost laptop doesn't lock you out. Your passphrase protects it, but anyone who can read the share could try to guess that passphrase.
 - **Auto-lock after** - how long an unlock lasts, 15 minutes by default. Pick a preset on the slider, from 5 minutes up to never, or type any number of minutes (`0` never locks).
 - **Lock when the screen locks** - on by default. Suspending locks the screen first, so it covers that too.
 
@@ -139,20 +165,22 @@ They're saved to `~/.config/secrets/config`, which the CLI reads as well, so you
 
 ```sh
 secrets config set dir ~/Work/secrets
-secrets config set sync github           # or local
+secrets config set sync github,drive     # github, drive, both, or local
 secrets config set remote git@github.com:you/secrets.git
+secrets config set drive /mnt/barracuda/secrets
+secrets config set drive-identity true
 secrets config set ttl 3600              # seconds, 900 by default, 0 = never
 secrets config set lock-on-screen-lock false
 ```
 
-Environment variables with the same names as the config keys (`SECRETS_DIR`, `SECRETS_SYNC`, `SECRETS_TTL`, `SECRETS_LOCK_ON_SCREEN_LOCK`, `SECRETS_IDENTITY`) override the file.
+Environment variables with the same names as the config keys (`SECRETS_DIR`, `SECRETS_SYNC`, `SECRETS_TTL`, `SECRETS_LOCK_ON_SCREEN_LOCK`, `SECRETS_DRIVE_IDENTITY`, `SECRETS_IDENTITY`) override the file.
 
 ## How it works
 
 - Each env is a dotenv file, encrypted with age to every public key in `.age-recipients`. Adding or rotating a key re-encrypts everything.
 - `unlock` decrypts your identity into the kernel keyring (`keyctl`), never to disk. Locking drops it, and a reboot clears it.
 - The window hands passphrases and values to the CLI over stdin, never as command-line arguments where other processes could see them. In a terminal, `secrets set` and `secrets unlock` prompt for them for the same reason.
-- Commits are signed if your git config signs commits, and pushed in the background. If a push fails (say, you're offline), the header shows how many commits are waiting and the sync button retries.
+- Commits are signed if your git config signs commits, and pushed in the background to each sync target. If a push fails (say, you're offline, or the drive isn't mounted), the header shows how many commits are waiting and the sync button retries. Syncing pulls from every target first, then pushes to each.
 - Your secrets are encrypted to every key in `.age-recipients`, so anyone who could slip their own key in there (with a stolen GitHub token, say) would be able to read everything you save afterwards. To prevent that, the approved list is kept locally in `.git`, which is never pushed, and nothing gets encrypted while the file doesn't match it. The window shows a warning, and `secrets trust` approves the change once you've checked it's yours.
 - age doesn't verify who encrypted a file, and your public key is right there in the repo, so the same attacker could also plant an env file of their own, with values they chose. That's why every env starts with a `#mac=` line: an HMAC over its path and contents, keyed with a secret that lives inside your encrypted identity (and your backup key). Anything without a valid one is refused, so a planted file can't feed you its values or sneak something like `BASH_ENV` into `secrets run`.
 - Only `*.env.age` files and `.age-recipients` are ever committed, so a stray plaintext `.env` you drop in the folder by accident stays on your machine.
